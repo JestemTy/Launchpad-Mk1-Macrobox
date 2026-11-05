@@ -27,6 +27,20 @@ class Board : Form
     readonly ComboBox profile = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     readonly CheckBox paint = new() { Text = "Paint LEDs (click or drag)", AutoSize = true };
     readonly ComboBox brush = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    readonly ComboBox pressEffect = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    readonly ComboBox effectColor = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    readonly ComboBox effectSpeed = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    readonly System.Windows.Forms.Timer lightTimer = new();
+    readonly System.Windows.Forms.Timer idleTimer = new();
+    readonly ComboBox idleEffect = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    readonly ComboBox idleColor = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    readonly ComboBox idleSpeed = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    int idleFrame = -1;
+    bool idlePreview;
+    long lastActivity = Environment.TickCount64;
+    AppPreferences preferences = new();
+    int lightFrame = -1, lightOrigin;
+    readonly Dictionary<int, int> displayedColors = new();
     readonly Stack<Dictionary<int, Macro>> undo = new();
     Dictionary<int, Macro> stroke;
     bool updatingProfiles;
@@ -34,6 +48,9 @@ class Board : Form
     readonly TextBox label = new(), action = new();
     readonly TextBox arguments = new(), workingDirectory = new();
     readonly ComboBox category = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    readonly ComboBox gesture = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    readonly PadGestures gestures = new();
+    readonly System.Windows.Forms.Timer gestureTimer = new() { Interval = 15 };
     readonly Label actionCaption = new() { AutoSize = true };
     readonly Label actionHint = new() { AutoSize = true, MaximumSize = new Size(260, 0) };
     Control argumentsCaption, folderCaption;
@@ -227,6 +244,14 @@ class Board : Form
         editor.Controls.Add(paint);
         paint.CheckedChanged += (_, _) => { if (paint.Checked) armed.Checked = false; };
         armed.CheckedChanged += (_, _) => { if (armed.Checked) paint.Checked = false; };
+        armed.CheckedChanged += (_, _) => gestures.Clear();
+        gestures.Triggered += (id, trigger) => {
+            if (closing || !armed.Checked || paint.Checked || !macros.TryGetValue(id, out var mapping)) return;
+            var macro = trigger == PadGesture.Double ? mapping.DoublePress : trigger == PadGesture.Hold ? mapping.Hold : mapping;
+            if (!string.IsNullOrEmpty(macro?.Action)) RunMacro(id, macro);
+        };
+        gestureTimer.Tick += (_, _) => Guard(() => gestures.Advance(Environment.TickCount64));
+        gestureTimer.Start();
         Command("Undo last change", () => {
             if (undo.Count == 0) { status.Text = "Nothing to undo."; return; }
             var previous = undo.Peek();
@@ -235,9 +260,59 @@ class Board : Form
             SelectPad(selected);
             status.Text = "Change undone.";
         });
+        Section("BUTTON RESPONSES");
+        pressEffect.Items.AddRange(new object[] { "Off", "Flash pressed pad", "Ripple from pad", "Sweep across device", "Dance across device" });
+        effectColor.Items.AddRange(new object[] { "Red", "Green", "Amber" });
+        effectSpeed.Items.AddRange(new object[] { "Slow", "Normal", "Fast" });
+        Field("On button press", pressEffect);
+        Field("Response colour", effectColor);
+        Field("Animation speed", effectSpeed);
+        Command("Preview response", () => StartLighting(selected));
+        editor.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(260, 0),
+            Text = "Responds to hardware presses, even with macros disabled. Dance cycles red, green and amber. Preview uses the selected pad. Painting pauses responses.",
+            ForeColor = Color.FromArgb(162, 176, 196), Margin = new Padding(0, 8, 0, 0) });
+        lightTimer.Tick += (_, _) => Guard(() => {
+            lightFrame++;
+            if (lightFrame >= PressLighting.FrameCount(preferences.PressEffect)) {
+                lightTimer.Stop();
+                lightFrame = -1;
+            }
+            RenderLights();
+        });
+        paint.CheckedChanged += (_, _) => { if (paint.Checked) StopLighting(); };
+        paint.CheckedChanged += (_, _) => ResetIdle();
+        Section("IDLE LIGHTING");
+        idleEffect.Items.AddRange(new object[] { "Off", "Diagonal wave", "Chasing light", "Sparkle", "Dance" });
+        idleColor.Items.AddRange(new object[] { "Red", "Green", "Amber" });
+        idleSpeed.Items.AddRange(new object[] { "Slow", "Normal", "Fast" });
+        Field("While idle", idleEffect);
+        Field("Idle colour", idleColor);
+        Field("Idle speed", idleSpeed);
+        Command("Preview idle lighting", () => {
+            if (paint.Checked || preferences.IdleEffect == IdleEffect.Off) return;
+            StopLighting();
+            idlePreview = true;
+            idleFrame = 0;
+            idleTimer.Interval = preferences.IdleInterval;
+            idleTimer.Start();
+            RenderLights();
+        });
+        Command("Stop idle preview", () => { idlePreview = false; ResetIdle(); });
+        editor.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(260, 0),
+            Text = "Starts after 5 seconds without a hardware press. Press responses take priority. Painting pauses idle lighting. Dance cycles all three colours.",
+            ForeColor = Color.FromArgb(162, 176, 196), Margin = new Padding(0, 8, 0, 0) });
+        idleTimer.Tick += (_, _) => Guard(() => {
+            if (paint.Checked || lightFrame >= 0 || (!idlePreview && Environment.TickCount64 - lastActivity < 5000)) return;
+            idleFrame = (idleFrame + 1) % IdleLighting.CycleLength;
+            RenderLights();
+        });
         editor = assignment;
         Section("ASSIGN MACRO");
         editor.Controls.Add(selection);
+        gesture.Items.AddRange(new object[] { "Single press", "Double press", "Hold (600 ms)" });
+        gesture.SelectedIndex = 0;
+        Field("Button gesture", gesture);
+        gesture.SelectedIndexChanged += (_, _) => SelectPad(selected);
         Field("&Label", label);
         Field("&Category", category);
         category.Items.AddRange(categories.Select(c => (object)c.Name).ToArray());
@@ -261,10 +336,27 @@ class Board : Form
                 categories[category.SelectedIndex].Kind,
                 arguments.Visible ? arguments.Text : "", workingDirectory.Visible ? workingDirectory.Text : "");
             MacroRunner.Validate(macro);
+            macros.TryGetValue(selected, out var existing);
+            var mapping = existing ?? new Macro("", "", color.SelectedIndex);
+            mapping = gesture.SelectedIndex switch {
+                1 => mapping with { Color = color.SelectedIndex, DoublePress = macro },
+                2 => mapping with { Color = color.SelectedIndex, Hold = macro },
+                _ => macro with { DoublePress = existing?.DoublePress, Hold = existing?.Hold }
+            };
             var updated = new Dictionary<int, Macro>(macros) {
-                [selected] = macro
+                [selected] = mapping
             };
             Save(updated);
+        });
+        Command("Clear selected gesture", () => {
+            if (!macros.TryGetValue(selected, out var mapping)) return;
+            var updated = new Dictionary<int, Macro>(macros) { [selected] = gesture.SelectedIndex switch {
+                1 => mapping with { DoublePress = null },
+                2 => mapping with { Hold = null },
+                _ => new Macro("", "", mapping.Color, DoublePress: mapping.DoublePress, Hold: mapping.Hold)
+            } };
+            Save(updated);
+            SelectPad(selected);
         });
         Command("Clear pad", () => {
             var updated = new Dictionary<int, Macro>(macros);
@@ -276,7 +368,7 @@ class Board : Form
             AutoSize = true,
             MaximumSize = new Size(260, 0), ForeColor = Color.FromArgb(162, 176, 196),
             Margin = new Padding(0, 10, 0, 0),
-            Text = "Choose a category, add your action and save.\n\nMacros are enabled by default. Use the hardware pads to run them."
+            Text = "Choose a gesture, set its action and save before editing another gesture. LED colour applies to the whole pad.\n\nDouble press: two taps within 300 ms. Hold: 600 ms. Each gesture runs only its own action."
         });
         for (int row = 0; row < 9; row++)
         for (int col = 0; col < 9; col++)
@@ -334,13 +426,58 @@ class Board : Form
         trayMenu.Items.Add("Exit", null, (_, _) => ExitApp());
         tray.ContextMenuStrip = trayMenu;
         tray.DoubleClick += (_, _) => RestoreFromTray();
-        Guard(() => closeToTray.Checked = AppPreferences.Load(preferencesFile).CloseToTray);
+        Guard(() => preferences = AppPreferences.Load(preferencesFile));
+        closeToTray.Checked = preferences.CloseToTray;
+        if (!Enum.IsDefined(preferences.PressEffect)) preferences = preferences with { PressEffect = PressEffect.Flash };
+        if (preferences.EffectColor < 1 || preferences.EffectColor > 3) preferences = preferences with { EffectColor = 3 };
+        if (preferences.EffectInterval is not (120 or 70 or 40)) preferences = preferences with { EffectInterval = 70 };
+        if (!Enum.IsDefined(preferences.IdleEffect)) preferences = preferences with { IdleEffect = IdleEffect.Off };
+        if (preferences.IdleColor < 1 || preferences.IdleColor > 3) preferences = preferences with { IdleColor = 2 };
+        if (preferences.IdleInterval is not (280 or 160 or 80)) preferences = preferences with { IdleInterval = 160 };
+        void LoadLightingControls() {
+            pressEffect.SelectedIndex = (int)preferences.PressEffect;
+            effectColor.SelectedIndex = preferences.EffectColor - 1;
+            effectSpeed.SelectedIndex = preferences.EffectInterval == 120 ? 0 : preferences.EffectInterval == 40 ? 2 : 1;
+            idleEffect.SelectedIndex = (int)preferences.IdleEffect;
+            idleColor.SelectedIndex = preferences.IdleColor - 1;
+            idleSpeed.SelectedIndex = preferences.IdleInterval == 280 ? 0 : preferences.IdleInterval == 80 ? 2 : 1;
+        }
+        LoadLightingControls();
+        void SaveLighting(object sender, EventArgs args) {
+            if (updatingPreferences) return;
+            var updated = preferences with { PressEffect = (PressEffect)pressEffect.SelectedIndex,
+                EffectColor = effectColor.SelectedIndex + 1,
+                EffectInterval = new[] { 120, 70, 40 }[effectSpeed.SelectedIndex],
+                IdleEffect = (IdleEffect)idleEffect.SelectedIndex, IdleColor = idleColor.SelectedIndex + 1,
+                IdleInterval = new[] { 280, 160, 80 }[idleSpeed.SelectedIndex] };
+            try {
+                updated.Save(preferencesFile);
+                preferences = updated;
+                StopLighting();
+                ResetIdle();
+                status.Text = "Button response saved.";
+            }
+            catch (Exception ex) {
+                updatingPreferences = true;
+                LoadLightingControls();
+                updatingPreferences = false;
+                status.Text = $"Could not save button response: {ex.Message}";
+            }
+        }
+        pressEffect.SelectedIndexChanged += SaveLighting;
+        effectColor.SelectedIndexChanged += SaveLighting;
+        effectSpeed.SelectedIndexChanged += SaveLighting;
+        idleEffect.SelectedIndexChanged += SaveLighting;
+        idleColor.SelectedIndexChanged += SaveLighting;
+        idleSpeed.SelectedIndexChanged += SaveLighting;
         Guard(() => startWithWindows.Checked = this.startupRegistration.IsEnabled);
         tray.Visible = closeToTray.Checked;
         closeToTray.CheckedChanged += (_, _) => {
             if (updatingPreferences) return;
             try {
-                new AppPreferences(closeToTray.Checked).Save(preferencesFile);
+                var updated = preferences with { CloseToTray = closeToTray.Checked };
+                updated.Save(preferencesFile);
+                preferences = updated;
                 tray.Visible = closeToTray.Checked;
                 status.Text = "Tray preference saved.";
             }
@@ -406,6 +543,9 @@ class Board : Form
             tray.Dispose();
             trayMenu.Dispose();
             tips.Dispose();
+            lightTimer.Dispose();
+            idleTimer.Dispose();
+            gestureTimer.Dispose();
         }
         base.Dispose(disposing);
     }
@@ -488,13 +628,15 @@ class Board : Form
     {
         selected = id;
         macros.TryGetValue(id, out var macro);
+        int padColor = macro?.Color ?? 2;
+        macro = gesture.SelectedIndex == 1 ? macro?.DoublePress : gesture.SelectedIndex == 2 ? macro?.Hold : macro;
         label.Text = macro?.Label ?? "";
         action.Text = macro?.Action ?? "";
         arguments.Text = macro?.Arguments ?? "";
         workingDirectory.Text = macro?.WorkingDirectory ?? "";
         category.SelectedIndex = Array.FindIndex(categories, c => c.Kind == (macro?.EffectiveKind ?? MacroKind.Shortcut));
         UpdateActionEditor();
-        color.SelectedIndex = macro?.Color ?? 2;
+        color.SelectedIndex = padColor;
         Text = $"Launchpad Mini · Pad {id}";
         selection.Text = $"Selected: {PadName(id)}";
         foreach (var (key, button) in pads)
@@ -518,7 +660,13 @@ class Board : Form
             p.Value.Color < 0 || p.Value.Color > 3 || p.Value.Action == null))
             throw new Exception("Invalid saved mappings.");
         foreach (var macro in map.Values)
-            if (!Enum.IsDefined(macro.Kind)) throw new Exception("Invalid macro category.");
+            foreach (var binding in new[] { macro, macro.DoublePress, macro.Hold }) {
+                if (binding == null) continue;
+                if (!Enum.IsDefined(binding.Kind) || binding.Action == null || binding.Color < 0 || binding.Color > 3)
+                    throw new Exception("Invalid macro gesture mapping.");
+                if (binding != macro && (binding.DoublePress != null || binding.Hold != null))
+                    throw new Exception("Nested gesture mappings are not supported.");
+            }
     }
 
     void PersistProfiles(Dictionary<string, Dictionary<int, Macro>> updated, string active)
@@ -606,6 +754,10 @@ class Board : Form
 
     void PaintPads()
     {
+        gestures.Clear();
+        lightTimer.Stop();
+        lightFrame = -1;
+        ResetIdle();
         foreach (var (id, button) in pads)
         {
             macros.TryGetValue(id, out var macro);
@@ -615,12 +767,67 @@ class Board : Form
             button.AccessibleName = $"{name}: {macro?.Label ?? "Unassigned"}";
             string kind = macro == null ? "Unassigned" : categories.First(c => c.Kind == macro.EffectiveKind).Name;
             button.AccessibleDescription = $"{kind}: {macro?.Action}";
-            tips.SetToolTip(button, $"{name} · {kind}\n{macro?.Label}\n{macro?.Action}");
-            button.BackColor = colors[c];
-            button.ForeColor = c == 3 ? Color.Black : Color.White;
-            int command = id >= 128 ? 0xB0 : 0x90;
-            int number = id >= 128 ? id - 24 : id;
-            output?.Send(command | (number << 8) | (leds[c] << 16));
+            string bindings = $"Single: {macro?.Label} {macro?.Action}\nDouble: {macro?.DoublePress?.Label} {macro?.DoublePress?.Action}\nHold: {macro?.Hold?.Label} {macro?.Hold?.Action}";
+            button.AccessibleDescription = bindings;
+            tips.SetToolTip(button, $"{name} · {kind}\n{bindings}");
+        }
+        RenderLights();
+    }
+
+    void StartLighting(int id)
+    {
+        if (!pads.ContainsKey(id)) return;
+        ResetIdle();
+        if (closing || paint.Checked || !pads.ContainsKey(id) || preferences.PressEffect == PressEffect.Off) return;
+        lightOrigin = id;
+        lightFrame = 0;
+        lightTimer.Interval = preferences.EffectInterval;
+        lightTimer.Start();
+        RenderLights();
+    }
+
+    void StopLighting()
+    {
+        lightTimer.Stop();
+        lightFrame = -1;
+        Guard(RenderLights);
+    }
+
+    void ResetIdle()
+    {
+        idleFrame = -1;
+        lastActivity = Environment.TickCount64;
+        idleTimer.Stop();
+        if (!closing && !paint.Checked && preferences.IdleEffect != IdleEffect.Off && (output != null || idlePreview)) {
+            idleTimer.Interval = preferences.IdleInterval;
+            idleTimer.Start();
+        }
+        Guard(RenderLights);
+    }
+
+    void RenderLights()
+    {
+        try {
+            foreach (var (id, button) in pads) {
+                int c = PressLighting.ColorAt(preferences.PressEffect, lightOrigin, id, lightFrame,
+                    preferences.EffectColor) ?? (lightFrame < 0
+                        ? IdleLighting.ColorAt(preferences.IdleEffect, id, idleFrame, preferences.IdleColor) : null)
+                    ?? (macros.TryGetValue(id, out var macro) ? macro.Color : 0);
+                button.BackColor = colors[c];
+                button.ForeColor = c == 3 ? Color.Black : Color.White;
+                if (displayedColors.TryGetValue(id, out int previous) && previous == c) continue;
+                int command = id >= 128 ? 0xB0 : 0x90;
+                int number = id >= 128 ? id - 24 : id;
+                output?.Send(command | (number << 8) | (leds[c] << 16));
+                displayedColors[id] = c;
+            }
+        }
+        catch {
+            lightTimer.Stop();
+            idleTimer.Stop();
+            lightFrame = -1;
+            displayedColors.Clear();
+            throw;
         }
     }
 
@@ -697,17 +904,13 @@ class Board : Form
                         int type = e.RawMessage & 255;
                         int number = (e.RawMessage >> 8) & 127;
                         int value = (e.RawMessage >> 16) & 127;
-                        if (value == 0 || (type != 0x90 && type != 0xB0)) return;
-                        int id = type == 0xB0 ? number + 24 : number;
-                        status.Text = $"Pressed {id}";
-                        if (!armed.Checked || !macros.TryGetValue(id, out var macro) ||
-                            string.IsNullOrEmpty(macro.Action)) return;
-                        RunMacro(id, macro);
+                        HandlePadInput(type, number, value, Environment.TickCount64);
                     })));
                 }
                 catch (InvalidOperationException) { }
             };
             input.Start();
+            displayedColors.Clear();
             PaintPads();
             armed.Checked = true;
             status.Text = "Launchpad connected. Macros enabled.";
@@ -717,6 +920,12 @@ class Board : Form
 
     void Disconnect()
     {
+        gestures.Clear();
+        idlePreview = false;
+        idleTimer.Stop();
+        idleFrame = -1;
+        StopLighting();
+        displayedColors.Clear();
         armed.Checked = false;
         var oldInput = input;
         var oldOutput = output;
@@ -728,5 +937,20 @@ class Board : Form
             finally { oldOutput?.Dispose(); }
         }
         status.Text = "Disconnected";
+    }
+
+    internal void HandlePadInput(int type, int number, int value, long now)
+    {
+        if (closing || (type != 0x80 && type != 0x90 && type != 0xB0)) return;
+        int id = type == 0xB0 ? number + 24 : number;
+        if (!pads.ContainsKey(id)) return;
+        bool down = type != 0x80 && value > 0;
+        if (down) {
+            status.Text = $"Pressed {id}";
+            Guard(() => StartLighting(id));
+        }
+        if (!armed.Checked || paint.Checked || !macros.TryGetValue(id, out var macro)) return;
+        gestures.Input(id, down, now, !string.IsNullOrEmpty(macro.DoublePress?.Action),
+            !string.IsNullOrEmpty(macro.Hold?.Action));
     }
 }

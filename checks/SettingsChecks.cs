@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Windows.Forms;
@@ -28,6 +29,7 @@ static class SettingsChecks
     static void Main()
     {
         Application.EnableVisualStyles();
+        GestureChecks.Run();
         string directory = Path.Combine(Path.GetTempPath(), "MacroBoard-settings-" + Guid.NewGuid());
         Directory.CreateDirectory(directory);
         var startup = new FakeStartup();
@@ -35,11 +37,50 @@ static class SettingsChecks
             using (var form = new Board(directory, startup)) {
                 form.Show();
                 Application.DoEvents();
+                GestureChecks.CheckEditor(form);
                 var trayOption = Field<CheckBox>(form, "closeToTray");
                 var startupOption = Field<CheckBox>(form, "startWithWindows");
                 Check(!trayOption.Checked && !startupOption.Checked, "Options must default off");
                 Check(startup.Writes == 0, "Loading must not modify startup registration");
+                var effect = Field<ComboBox>(form, "pressEffect");
+                Check(effect.SelectedIndex == (int)PressEffect.Flash, "Default response must be Flash");
+                effect.SelectedIndex = (int)PressEffect.Dance;
                 trayOption.Checked = true;
+                Check(AppPreferences.Load(Path.Combine(directory, "settings.json")).PressEffect == PressEffect.Dance,
+                    "Tray change must preserve lighting preference");
+                typeof(Board).GetMethod("StartLighting", BindingFlags.NonPublic | BindingFlags.Instance)
+                    .Invoke(form, new object[] { 0 });
+                Check(Field<System.Windows.Forms.Timer>(form, "lightTimer").Enabled, "Preview must start timer without MIDI");
+                var tick = typeof(System.Windows.Forms.Timer).GetMethod("OnTick", BindingFlags.NonPublic | BindingFlags.Instance);
+                for (int i = 0; i < PressLighting.FrameCount(PressEffect.Dance); i++)
+                    tick.Invoke(Field<System.Windows.Forms.Timer>(form, "lightTimer"), new object[] { EventArgs.Empty });
+                Check(!Field<System.Windows.Forms.Timer>(form, "lightTimer").Enabled, "Effect must finish");
+                Check(Field<System.Collections.Generic.Dictionary<int, Button>>(form, "pads")[0].BackColor ==
+                    System.Drawing.Color.FromArgb(39, 47, 61), "Effect must restore unassigned pad colour");
+                var idle = Field<ComboBox>(form, "idleEffect");
+                Check(idle.SelectedIndex == (int)IdleEffect.Off, "Idle lighting must default off");
+                idle.SelectedIndex = (int)IdleEffect.Wave;
+                Field<ComboBox>(form, "idleColor").SelectedIndex = 2;
+                Field<ComboBox>(form, "idleSpeed").SelectedIndex = 2;
+                Check(!Field<System.Windows.Forms.Timer>(form, "idleTimer").Enabled,
+                    "Disconnected board must not animate without preview");
+                typeof(Board).GetField("idlePreview", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(form, true);
+                typeof(Board).GetMethod("ResetIdle", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(form, null);
+                var idleTimer = Field<System.Windows.Forms.Timer>(form, "idleTimer");
+                Check(idleTimer.Enabled && idleTimer.Interval == 80, "Idle preview must use selected speed");
+                tick.Invoke(idleTimer, new object[] { EventArgs.Empty });
+                Check(Field<int>(form, "idleFrame") == 0, "Idle preview must advance");
+                typeof(Board).GetMethod("StartLighting", BindingFlags.NonPublic | BindingFlags.Instance)
+                    .Invoke(form, new object[] { 0 });
+                tick.Invoke(idleTimer, new object[] { EventArgs.Empty });
+                Check(Field<int>(form, "idleFrame") == -1, "Press response must suppress idle lighting");
+                Field<CheckBox>(form, "paint").Checked = true;
+                Check(!idleTimer.Enabled && !Field<System.Windows.Forms.Timer>(form, "lightTimer").Enabled,
+                    "Painting must pause both animations");
+                Field<CheckBox>(form, "paint").Checked = false;
+                Field<CheckBox>(form, "armed").Checked = true;
+                typeof(Board).GetField("idlePreview", BindingFlags.NonPublic | BindingFlags.Instance).SetValue(form, false);
+                typeof(Board).GetMethod("ResetIdle", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(form, null);
                 startupOption.Checked = true;
                 Check(startup.IsEnabled && startup.Writes == 1, "Startup enable failed");
                 Check(AppPreferences.Load(Path.Combine(directory, "settings.json")).CloseToTray,
@@ -68,6 +109,11 @@ static class SettingsChecks
             using (var form = new Board(directory, startup)) {
                 form.Show();
                 Check(Field<CheckBox>(form, "closeToTray").Checked, "Tray preference must reload");
+                Check(Field<ComboBox>(form, "pressEffect").SelectedIndex == (int)PressEffect.Dance,
+                    "Lighting preference must reload");
+                Check(Field<ComboBox>(form, "idleEffect").SelectedIndex == (int)IdleEffect.Wave &&
+                    Field<ComboBox>(form, "idleColor").SelectedIndex == 2 &&
+                    Field<ComboBox>(form, "idleSpeed").SelectedIndex == 2, "Idle preferences must reload");
                 Field<CheckBox>(form, "closeToTray").Checked = false;
                 Check(!Field<NotifyIcon>(form, "tray").Visible, "Disabling tray should remove icon");
                 form.Close();
@@ -87,7 +133,39 @@ static class SettingsChecks
                 "\"C:\\My App\\MacroBoard.exe\"", "Executable path must be quoted");
             Check(WindowsStartupRegistration.BuildCommand(@"C:\Program Files\dotnet\dotnet.exe", @"C:\My App\MacroBoard.dll") ==
                 "\"C:\\Program Files\\dotnet\\dotnet.exe\" \"C:\\My App\\MacroBoard.dll\"", "Dotnet host launch must include DLL");
-            Console.WriteLine("PASS: settings persistence, startup toggle and failure rollback, tray hide/restore/exit, normal close, shutdown and launch path quoting.");
+            int[] ids = System.Linq.Enumerable.Range(0, 128).Where(id => id % 16 <= 8)
+                .Concat(System.Linq.Enumerable.Range(128, 8)).ToArray();
+            foreach (var mode in new[] { PressEffect.Flash, PressEffect.Ripple, PressEffect.Sweep, PressEffect.Dance }) {
+                foreach (int origin in new[] { 0, 120, 135 }) {
+                    foreach (int id in ids) {
+                        bool lit = false;
+                        for (int frame = 0; frame < PressLighting.FrameCount(mode); frame++) {
+                            int? c = PressLighting.ColorAt(mode, origin, id, frame, 3);
+                            Check(c == null || c >= 1 && c <= 3, "Invalid MK1 colour");
+                            lit |= c.HasValue;
+                        }
+                        Check(lit == (mode != PressEffect.Flash || id == origin), "Effect coverage incorrect");
+                        Check(PressLighting.ColorAt(mode, origin, id, PressLighting.FrameCount(mode), 3) == null,
+                            "Finished effect must restore saved colour");
+                    }
+                }
+            }
+            foreach (var mode in new[] { IdleEffect.Wave, IdleEffect.Chase, IdleEffect.Sparkle, IdleEffect.Dance }) {
+                foreach (int id in ids) {
+                    bool lit = false;
+                    for (int frame = 0; frame < IdleLighting.CycleLength; frame++) {
+                        int? c = IdleLighting.ColorAt(mode, id, frame, 2);
+                        Check(c == null || c >= 1 && c <= 3, "Invalid idle palette");
+                        lit |= c.HasValue;
+                        Check(c == IdleLighting.ColorAt(mode, id, frame + IdleLighting.CycleLength, 2),
+                            "Idle animation must loop");
+                    }
+                    Check(lit, "Idle effect must reach every pad");
+                    Check(IdleLighting.ColorAt(mode, id, -1, 2) == null, "Paused idle must restore colours");
+                    Check(IdleLighting.ColorAt(IdleEffect.Off, id, 0, 2) == null, "Idle Off must preserve colours");
+                }
+            }
+            Console.WriteLine("PASS: press and idle lighting coverage, palette, preview, priority, painting pause and persistence; settings, startup and tray lifecycle.");
         }
         finally { Directory.Delete(directory, true); }
     }

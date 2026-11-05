@@ -3,7 +3,9 @@ using System.IO;
 using System.Text.Json;
 using Microsoft.Win32;
 
-record AppPreferences(bool CloseToTray = false)
+record AppPreferences(bool CloseToTray = false, PressEffect PressEffect = PressEffect.Flash,
+    int EffectColor = 3, int EffectInterval = 70, IdleEffect IdleEffect = IdleEffect.Off,
+    int IdleColor = 2, int IdleInterval = 160)
 {
     public static AppPreferences Load(string path) => File.Exists(path)
         ? JsonSerializer.Deserialize<AppPreferences>(File.ReadAllText(path)) ?? new()

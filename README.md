@@ -19,6 +19,27 @@ pads can also be coloured. Disable painting to select/edit pads normally.
 session/profile. Creating, deleting or switching profiles clears undo history.
 The MK1 supports off, red, green and amber; RGB colours are not available.
 
+In **LEDs > Button responses**, choose **Off**, **Flash pressed pad**,
+**Ripple from pad**, **Sweep across device**, or **Dance across device**.
+Choose red, green or amber and a slow, normal or fast speed; Dance cycles all
+three colours. **Preview response** plays the effect on screen and on a connected
+device, starting from the selected pad. Hardware presses trigger responses even
+with macros disabled or no action assigned. Painting pauses responses.
+Each press restarts the animation; saved pad colours return when it finishes.
+Profile changes, pad edits and disconnect stop the animation. Response settings
+are saved in `settings.json` and apply across profiles. Flash is the default.
+
+Under **LEDs > Idle lighting**, choose **Off** (default), **Diagonal wave**,
+**Chasing light**, **Sparkle**, or **Dance**, with separate colour and speed
+settings. A connected device begins its idle animation after five seconds without
+a hardware press. Press responses interrupt it; idle lighting resumes after the
+pause. Painting suspends both types of animation. Unlit animation pads retain
+their saved colours, and Dance cycles red, green and amber.
+**Preview idle lighting** starts a continuous preview immediately, even without
+a connected device. **Stop idle preview** restores saved colours; a connected
+device resumes its normal five-second idle delay. Disconnect stops all animations.
+Idle preferences are saved in `settings.json` across profiles and app restarts.
+
 Game mappings send key taps through Windows SendKeys. Games requiring held
 keys, raw input, or controller input may not respond to these macros.
 
@@ -44,6 +65,24 @@ Select a pad and use the **Assign** tab: choose a category, enter its action,
 optionally add a label and LED colour, then **Save pad**. The editor only shows
 options relevant to that category. Profile management and LED painting live in
 the **Profiles** and **LEDs** tabs.
+
+Each pad can have three independent actions. In **Assign > Button gesture**,
+choose **Single press**, **Double press**, or **Hold (600 ms)**, configure the
+action and **Save pad** before switching gestures. All macro categories work
+with every gesture. **Clear selected gesture** removes just that action;
+**Clear pad** removes all three actions and its LED colour. LED colour is shared
+by the whole pad. Tooltips show all assigned gestures.
+
+Double press means two taps with at most 300 ms between the first release and
+the second press. Hold runs once after 600 ms, without also running single or
+double press. A long second press also counts as a hold when a hold action is
+assigned. With double press configured, a single tap waits 300 ms after release;
+with only hold configured, a short tap runs on release. Pads with only a single
+action keep their immediate press behaviour. Hardware note-off and zero-velocity
+releases are supported, including top-button CC releases. Changing mappings or
+profiles, disabling macros, painting, or disconnecting cancels pending gestures.
+Existing mappings remain single-press actions. All three actions are preserved
+by profile duplication, LED painting and undo.
 
 | Category | Action |
 | --- | --- |

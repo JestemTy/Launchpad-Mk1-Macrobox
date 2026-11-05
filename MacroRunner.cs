@@ -14,7 +14,7 @@ using System.Runtime.CompilerServices;
 enum MacroKind { Legacy, Shortcut, Website, Application, PowerShell, Command, File, Text }
 
 record Macro(string Label, string Action, int Color, MacroKind Kind = MacroKind.Legacy,
-    string Arguments = "", string WorkingDirectory = "")
+    string Arguments = "", string WorkingDirectory = "", Macro DoublePress = null, Macro Hold = null)
 {
     [JsonIgnore]
     public MacroKind EffectiveKind => Kind == MacroKind.Legacy
