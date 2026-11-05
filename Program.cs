@@ -16,6 +16,13 @@ class Board : Form
     Dictionary<int, Macro> macros = new();
     Dictionary<string, Dictionary<int, Macro>> profiles = new();
     readonly string profilesFile;
+    readonly string preferencesFile;
+    readonly IStartupRegistration startupRegistration;
+    readonly CheckBox closeToTray = new() { Text = "Close to system tray", AutoSize = true };
+    readonly CheckBox startWithWindows = new() { Text = "Start with Windows", AutoSize = true };
+    readonly NotifyIcon tray = new() { Text = "Launchpad Mini Macro Board", Icon = SystemIcons.Application };
+    readonly ContextMenuStrip trayMenu = new();
+    bool updatingPreferences, exitRequested;
     string activeProfile = "Default";
     readonly ComboBox profile = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     readonly CheckBox paint = new() { Text = "Paint LEDs (click or drag)", AutoSize = true };
@@ -64,11 +71,13 @@ class Board : Form
         Application.Run(new Board());
     }
 
-    public Board(string storageDirectory = null)
+    public Board(string storageDirectory = null, IStartupRegistration startupRegistration = null)
     {
         string directory = storageDirectory ?? AppContext.BaseDirectory;
         file = Path.Combine(directory, "macros.json");
         profilesFile = Path.Combine(directory, "profiles.json");
+        preferencesFile = Path.Combine(directory, "settings.json");
+        this.startupRegistration = startupRegistration ?? new WindowsStartupRegistration();
         Text = "Launchpad Mini Macro Board";
         AutoScaleMode = AutoScaleMode.Dpi;
         Font = new Font("Segoe UI", 10);
@@ -97,7 +106,7 @@ class Board : Form
         sidebar.Controls.Add(navigation);
         FlowLayoutPanel Tab(string title) {
             var page = new TabPage(title) { BackColor = surface };
-            var tabButton = new Button { Text = title, Width = 92, Height = 32,
+            var tabButton = new Button { Text = title, Width = 68, Height = 32,
                 FlatStyle = FlatStyle.Flat, BackColor = title == "Assign" ? background : surface,
                 ForeColor = title == "Assign" ? accent : ForeColor,
                 Margin = new Padding(0, 0, 4, 0), Cursor = Cursors.Hand };
@@ -121,6 +130,7 @@ class Board : Form
         var assignment = Tab("Assign");
         var profileEditor = Tab("Profiles");
         var ledEditor = Tab("LEDs");
+        var settingsEditor = Tab("Settings");
         var editor = profileEditor;
         var grid = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 9, ColumnCount = 9,
             Padding = new Padding(20), BackColor = background };
@@ -308,7 +318,96 @@ class Board : Form
         RefreshProfiles();
         SelectPad(0);
         PaintPads();
-        FormClosing += (_, _) => { closing = true; lifetime.Cancel(); Guard(Disconnect); };
+        editor = settingsEditor;
+        Section("APP SETTINGS");
+        editor.Controls.Add(closeToTray);
+        editor.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(260, 0),
+            Text = "Keep macros running when you close the window. Open or exit the app from its tray icon.",
+            ForeColor = Color.FromArgb(162, 176, 196), Margin = new Padding(0, 6, 0, 18) });
+        editor.Controls.Add(startWithWindows);
+        editor.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(260, 0),
+            Text = "Launch this copy of the app when you sign in to Windows.",
+            ForeColor = Color.FromArgb(162, 176, 196), Margin = new Padding(0, 6, 0, 18) });
+        Command("Exit app", ExitApp);
+        trayMenu.Items.Add("Open Macro Board", null, (_, _) => RestoreFromTray());
+        trayMenu.Items.Add(new ToolStripSeparator());
+        trayMenu.Items.Add("Exit", null, (_, _) => ExitApp());
+        tray.ContextMenuStrip = trayMenu;
+        tray.DoubleClick += (_, _) => RestoreFromTray();
+        Guard(() => closeToTray.Checked = AppPreferences.Load(preferencesFile).CloseToTray);
+        Guard(() => startWithWindows.Checked = this.startupRegistration.IsEnabled);
+        tray.Visible = closeToTray.Checked;
+        closeToTray.CheckedChanged += (_, _) => {
+            if (updatingPreferences) return;
+            try {
+                new AppPreferences(closeToTray.Checked).Save(preferencesFile);
+                tray.Visible = closeToTray.Checked;
+                status.Text = "Tray preference saved.";
+            }
+            catch (Exception ex) {
+                updatingPreferences = true;
+                closeToTray.Checked = !closeToTray.Checked;
+                updatingPreferences = false;
+                status.Text = $"Could not save tray preference: {ex.Message}";
+            }
+        };
+        startWithWindows.CheckedChanged += (_, _) => {
+            if (updatingPreferences) return;
+            try {
+                this.startupRegistration.SetEnabled(startWithWindows.Checked);
+                status.Text = startWithWindows.Checked ? "Windows startup enabled." : "Windows startup disabled.";
+            }
+            catch (Exception ex) {
+                updatingPreferences = true;
+                startWithWindows.Checked = !startWithWindows.Checked;
+                updatingPreferences = false;
+                status.Text = $"Could not update Windows startup: {ex.Message}";
+            }
+        };
+    }
+
+    void RestoreFromTray()
+    {
+        Show();
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        Activate();
+    }
+
+    void ExitApp()
+    {
+        exitRequested = true;
+        Close();
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        base.OnFormClosing(e);
+        if (e.Cancel) return;
+        if (e.CloseReason == CloseReason.UserClosing && closeToTray.Checked && !exitRequested) {
+            tray.Visible = true;
+            e.Cancel = true;
+            Hide();
+            return;
+        }
+        closing = true;
+        lifetime.Cancel();
+        Guard(Disconnect);
+        tray.Visible = false;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) {
+            if (!closing) {
+                closing = true;
+                lifetime.Cancel();
+                Guard(Disconnect);
+            }
+            tray.Dispose();
+            trayMenu.Dispose();
+            tips.Dispose();
+        }
+        base.Dispose(disposing);
     }
 
     void UpdateActionEditor()

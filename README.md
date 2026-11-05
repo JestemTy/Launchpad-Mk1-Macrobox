@@ -28,6 +28,18 @@ Requires the .NET 10 SDK. Uses NAudio 2.2.1 and Windows Forms.
 Run `dotnet run` in this folder. In VS Code, Ctrl+Shift+B builds;
 Terminal > Run Task > run starts the app.
 
+To package a standalone Windows x64 executable with the .NET runtime included:
+
+```powershell
+dotnet publish MacroBoard.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o bin/publish/win-x64
+```
+
+Distribute `bin/publish/win-x64/MacroBoard.exe`. No separate .NET installation
+is required. Keep it in a writable folder: profiles and settings are saved beside
+the executable. To carry over your mappings, copy your existing `profiles.json`
+alongside it. After moving the app, enable **Start with Windows** again from its
+new location to update the startup path. This creates a portable app, not an installer.
+
 Select a pad and use the **Assign** tab: choose a category, enter its action,
 optionally add a label and LED colour, then **Save pad**. The editor only shows
 options relevant to that category. Profile management and LED painting live in
@@ -48,8 +60,8 @@ Enter app paths without surrounding quotes; quote individual arguments containin
 spaces in the arguments field. Script and command actions run asynchronously in
 hidden processes with your Windows account's permissions. Results and errors
 appear in the status bar; hover over it for longer output. Scripts stop after
-60 seconds or when the board closes. Repeated presses on the same pad are ignored
-while its script runs. Closing the board leaves launched apps open.
+60 seconds or when the board fully exits. Repeated presses on the same pad are ignored
+while its script runs. Exiting the board leaves launched apps open.
 
 Existing mappings load automatically: HTTP/HTTPS actions become website macros,
 and other existing actions remain keyboard shortcuts. Categories, app arguments
@@ -73,8 +85,19 @@ Use the website category for new HTTP/HTTPS URLs. Clear pad removes a mapping.
 Connect selects the first MIDI input and output containing Launchpad.
 Press pads with macros disabled to check their IDs in the status display.
 Enable macros, focus your target application, and press hardware pads to run.
-The app must stay open. Disconnect disables macros and clears LEDs.
+The app must stay running. Disconnect disables macros and clears LEDs.
 Mappings save to profiles.json beside the executable.
+
+In **Settings**, enable **Close to system tray** to keep the app and macros running
+when you close the window. Double-click its tray icon or choose **Open Macro Board**
+to restore it. Choose **Exit** from the tray menu or **Exit app** in Settings to
+fully quit. With the option disabled, closing the window exits normally.
+The tray preference is saved in `settings.json` beside the executable.
+
+Enable **Start with Windows** to launch this copy of the app when you sign in.
+Disable it to remove its startup entry. This uses your current user's Windows
+Run registry key and does not require administrator access. Both options default
+off. If you move the app, enable startup again from its new location.
 
 The MK1 layout uses grid notes row*16+column, right buttons in column 8,
 and top buttons on CC 104–111. UI IDs 128–135 represent those top buttons.
