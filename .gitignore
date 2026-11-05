@@ -1,0 +1,4 @@
+bin/
+obj/
+macros.json
+*.tmp
