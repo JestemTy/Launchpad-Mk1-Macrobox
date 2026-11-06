@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Text.Json.Serialization;
 using System.Threading;
@@ -14,8 +15,12 @@ using System.Runtime.CompilerServices;
 enum MacroKind { Legacy, Shortcut, Website, Application, PowerShell, Command, File, Text }
 
 record Macro(string Label, string Action, int Color, MacroKind Kind = MacroKind.Legacy,
-    string Arguments = "", string WorkingDirectory = "", Macro DoublePress = null, Macro Hold = null)
+    string Arguments = "", string WorkingDirectory = "", Macro DoublePress = null, Macro Hold = null,
+    Macro[] AdditionalActions = null)
 {
+    [JsonIgnore]
+    public bool HasAction => !string.IsNullOrEmpty(Action) || AdditionalActions?.Any(a => a?.HasAction == true) == true;
+
     [JsonIgnore]
     public MacroKind EffectiveKind => Kind == MacroKind.Legacy
         ? (Uri.TryCreate(Action, UriKind.Absolute, out var uri) &&
@@ -27,6 +32,12 @@ static class MacroRunner
 {
     public static void Validate(Macro macro)
     {
+        if (macro.AdditionalActions != null)
+            foreach (var step in macro.AdditionalActions) {
+                if (step == null || step.AdditionalActions != null || step.DoublePress != null || step.Hold != null)
+                    throw new Exception("Additional actions must be individual actions.");
+                Validate(step);
+            }
         if (!Enum.IsDefined(macro.Kind)) throw new Exception("Choose a supported macro category.");
         if (string.IsNullOrEmpty(macro.Action)) return; // Empty LED-only pads are valid.
         if (macro.EffectiveKind == MacroKind.Website &&
@@ -103,6 +114,19 @@ static class MacroRunner
     public static async Task<string> RunAsync(Macro macro, CancellationToken cancellation)
     {
         Validate(macro);
+        cancellation.ThrowIfCancellationRequested();
+        if (macro.AdditionalActions?.Length > 0) {
+            var results = new StringBuilder();
+            var steps = new[] { macro with { AdditionalActions = null } }.Concat(macro.AdditionalActions);
+            int index = 0;
+            foreach (var step in steps) {
+                index++;
+                cancellation.ThrowIfCancellationRequested();
+                try { results.AppendLine($"Action {index}: {await RunAsync(step, cancellation)}"); }
+                catch (Exception ex) { throw new Exception($"Action {index}: {ex.Message}", ex); }
+            }
+            return results.ToString().TrimEnd();
+        }
         if (string.IsNullOrEmpty(macro.Action)) return "No action assigned.";
         if (macro.EffectiveKind is MacroKind.Shortcut or MacroKind.Text) {
             SendKeys.SendWait(macro.EffectiveKind == MacroKind.Text ? LiteralKeys(macro.Action) : macro.Action);

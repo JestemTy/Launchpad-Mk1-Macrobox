@@ -66,10 +66,16 @@ optionally add a label and LED colour, then **Save pad**. The editor only shows
 options relevant to that category. Profile management and LED painting live in
 the **Profiles** and **LEDs** tabs.
 
-Each pad can have three independent actions. In **Assign > Button gesture**,
+Each pad can have three independent gesture bindings. Each binding can run multiple actions. In **Assign > Button gesture**,
 choose **Single press**, **Double press**, or **Hold (600 ms)**, configure the
 action and **Save pad** before switching gestures. All macro categories work
-with every gesture. **Clear selected gesture** removes just that action;
+with every gesture. Use **Add action** to build a sequence, and **Action in sequence**
+to edit each step. **Move action up/down** changes the order; **Remove action**
+removes the selected step. For example, configure Action 1 as a keyboard shortcut
+and Action 2 as Run PowerShell, then choose **Save pad** to save both.
+Actions run in order, waiting for each script to finish before continuing. An error
+stops the sequence. The pad stays busy until the whole sequence finishes.
+The label on the first action appears on the pad. Save before switching pads or gestures. **Clear selected gesture** removes just that action;
 **Clear pad** removes all three actions and its LED colour. LED colour is shared
 by the whole pad. Tooltips show all assigned gestures.
 

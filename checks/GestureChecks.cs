@@ -32,6 +32,28 @@ static class GestureChecks
         map = Field<Dictionary<int, Macro>>("macros");
         if (map[0].DoublePress != null || map[0].Hold?.Action != "^c" || map[0].Action != "^a")
             throw new Exception("Clearing a gesture affected other bindings");
+        trigger.SelectedIndex = 0;
+        Click("Add action");
+        Field<ComboBox>("category").SelectedIndex = 3;
+        Field<TextBox>("action").Text = "Write-Output 'second'";
+        Click("&Save pad");
+        map = Field<Dictionary<int, Macro>>("macros");
+        if (map[0].Action != "^a" || map[0].AdditionalActions?.Single().Kind != MacroKind.PowerShell ||
+            map[0].Hold?.Action != "^c") throw new Exception("Multiple actions overwrote a gesture");
+        trigger.SelectedIndex = 2;
+        trigger.SelectedIndex = 0;
+        Field<ComboBox>("actionStep").SelectedIndex = 1;
+        if (Field<TextBox>("action").Text != "Write-Output 'second'") throw new Exception("Additional action did not reload");
+        Click("Move action up");
+        Click("&Save pad");
+        map = Field<Dictionary<int, Macro>>("macros");
+        var restoredSequence = JsonSerializer.Deserialize<Macro>(JsonSerializer.Serialize(map[0]));
+        if (restoredSequence.Kind != MacroKind.PowerShell || restoredSequence.AdditionalActions.Single().Action != "^a")
+            throw new Exception("Action ordering or persistence failed");
+        Click("Remove action");
+        Click("&Save pad");
+        if (Field<Dictionary<int, Macro>>("macros")[0].AdditionalActions != null)
+            throw new Exception("Removing an action failed");
         Click("Clear pad");
         if (Field<Dictionary<int, Macro>>("macros").ContainsKey(0)) throw new Exception("Clear pad must clear all gestures");
         trigger.SelectedIndex = 0;

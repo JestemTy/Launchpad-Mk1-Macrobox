@@ -30,6 +30,26 @@ static class SettingsChecks
     {
         Application.EnableVisualStyles();
         GestureChecks.Run();
+        string sequenceFile = Path.Combine(Path.GetTempPath(), "MacroBoard-sequence-" + Guid.NewGuid());
+        try {
+            string path = sequenceFile.Replace("'", "''");
+            var sequence = new Macro("Sequence", $"Set-Content -LiteralPath '{path}' -Value 'first'", 0,
+                MacroKind.PowerShell, AdditionalActions: new[] {
+                    new Macro("Append", $"Add-Content -LiteralPath '{path}' -Value 'second'", 0, MacroKind.PowerShell)
+                });
+            MacroRunner.RunAsync(sequence, CancellationToken.None).GetAwaiter().GetResult();
+            Check(File.ReadAllLines(sequenceFile).SequenceEqual(new[] { "first", "second" }),
+                "Sequence did not await scripts in order");
+            File.Delete(sequenceFile);
+            try {
+                MacroRunner.RunAsync(sequence with { Action = "throw 'failure'" }, CancellationToken.None)
+                    .GetAwaiter().GetResult();
+                throw new Exception("Failing sequence unexpectedly succeeded");
+            }
+            catch (Exception ex) when (ex.Message.StartsWith("Action 1:")) { }
+            Check(!File.Exists(sequenceFile), "Sequence continued after an error");
+        }
+        finally { if (File.Exists(sequenceFile)) File.Delete(sequenceFile); }
         string directory = Path.Combine(Path.GetTempPath(), "MacroBoard-settings-" + Guid.NewGuid());
         Directory.CreateDirectory(directory);
         var startup = new FakeStartup();

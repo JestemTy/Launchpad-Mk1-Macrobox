@@ -48,6 +48,10 @@ class Board : Form
     readonly TextBox label = new(), action = new();
     readonly TextBox arguments = new(), workingDirectory = new();
     readonly ComboBox category = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    readonly ComboBox actionStep = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    readonly List<Macro> draftActions = new();
+    int editingAction;
+    bool loadingActions;
     readonly ComboBox gesture = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     readonly PadGestures gestures = new();
     readonly System.Windows.Forms.Timer gestureTimer = new() { Interval = 15 };
@@ -248,7 +252,7 @@ class Board : Form
         gestures.Triggered += (id, trigger) => {
             if (closing || !armed.Checked || paint.Checked || !macros.TryGetValue(id, out var mapping)) return;
             var macro = trigger == PadGesture.Double ? mapping.DoublePress : trigger == PadGesture.Hold ? mapping.Hold : mapping;
-            if (!string.IsNullOrEmpty(macro?.Action)) RunMacro(id, macro);
+            if (macro?.HasAction == true) RunMacro(id, macro);
         };
         gestureTimer.Tick += (_, _) => Guard(() => gestures.Advance(Environment.TickCount64));
         gestureTimer.Start();
@@ -313,6 +317,25 @@ class Board : Form
         gesture.SelectedIndex = 0;
         Field("Button gesture", gesture);
         gesture.SelectedIndexChanged += (_, _) => SelectPad(selected);
+        Field("Action in sequence", actionStep);
+        actionStep.SelectedIndexChanged += (_, _) => {
+            if (loadingActions || actionStep.SelectedIndex < 0) return;
+            StoreDraftAction();
+            editingAction = actionStep.SelectedIndex;
+            LoadDraftAction();
+        };
+        Command("Add action", () => {
+            StoreDraftAction();
+            draftActions.Add(new Macro("", "", 0, MacroKind.Shortcut));
+            RefreshActionSteps(draftActions.Count - 1);
+        });
+        Command("Remove action", () => {
+            if (draftActions.Count == 1) draftActions[0] = new Macro("", "", 0, MacroKind.Shortcut);
+            else draftActions.RemoveAt(editingAction);
+            RefreshActionSteps(Math.Min(editingAction, draftActions.Count - 1));
+        });
+        Command("Move action up", () => MoveDraftAction(-1));
+        Command("Move action down", () => MoveDraftAction(1));
         Field("&Label", label);
         Field("&Category", category);
         category.Items.AddRange(categories.Select(c => (object)c.Name).ToArray());
@@ -332,9 +355,9 @@ class Board : Form
         color.Items.AddRange(new object[] { "Off", "Red", "Green", "Amber" });
         Field("LED colour", color);
         Command("&Save pad", () => {
-            var macro = new Macro(label.Text, action.Text, color.SelectedIndex,
-                categories[category.SelectedIndex].Kind,
-                arguments.Visible ? arguments.Text : "", workingDirectory.Visible ? workingDirectory.Text : "");
+            StoreDraftAction();
+            var macro = draftActions[0] with { Color = color.SelectedIndex,
+                AdditionalActions = draftActions.Count > 1 ? draftActions.Skip(1).ToArray() : null };
             MacroRunner.Validate(macro);
             macros.TryGetValue(selected, out var existing);
             var mapping = existing ?? new Macro("", "", color.SelectedIndex);
@@ -368,7 +391,7 @@ class Board : Form
             AutoSize = true,
             MaximumSize = new Size(260, 0), ForeColor = Color.FromArgb(162, 176, 196),
             Margin = new Padding(0, 10, 0, 0),
-            Text = "Choose a gesture, set its action and save before editing another gesture. LED colour applies to the whole pad.\n\nDouble press: two taps within 300 ms. Hold: 600 ms. Each gesture runs only its own action."
+            Text = "Add actions and arrange their order, then save before changing pads or gestures. LED colour applies to the whole pad.\n\nDouble press: two taps within 300 ms. Hold: 600 ms. Actions run in order and stop on error."
         });
         for (int row = 0; row < 9; row++)
         for (int col = 0; col < 9; col++)
@@ -624,18 +647,56 @@ class Board : Form
         catch (Exception ex) { status.Text = ex.Message; }
     }
 
+    void StoreDraftAction()
+    {
+        if (draftActions.Count == 0 || category.SelectedIndex < 0) return;
+        draftActions[editingAction] = new Macro(label.Text, action.Text, 0,
+            categories[category.SelectedIndex].Kind,
+            arguments.Visible ? arguments.Text : "", workingDirectory.Visible ? workingDirectory.Text : "");
+    }
+
+    void LoadDraftAction()
+    {
+        var step = draftActions[editingAction];
+        label.Text = step.Label;
+        action.Text = step.Action;
+        arguments.Text = step.Arguments;
+        workingDirectory.Text = step.WorkingDirectory;
+        category.SelectedIndex = Array.FindIndex(categories, c => c.Kind == step.EffectiveKind);
+        UpdateActionEditor();
+    }
+
+    void RefreshActionSteps(int index)
+    {
+        loadingActions = true;
+        actionStep.Items.Clear();
+        actionStep.Items.AddRange(Enumerable.Range(1, draftActions.Count).Select(n => (object)$"Action {n}").ToArray());
+        editingAction = index;
+        actionStep.SelectedIndex = index;
+        loadingActions = false;
+        LoadDraftAction();
+    }
+
+    void MoveDraftAction(int offset)
+    {
+        int target = editingAction + offset;
+        if (target < 0 || target >= draftActions.Count) return;
+        StoreDraftAction();
+        (draftActions[target], draftActions[editingAction]) = (draftActions[editingAction], draftActions[target]);
+        RefreshActionSteps(target);
+    }
+
     void SelectPad(int id)
     {
         selected = id;
         macros.TryGetValue(id, out var macro);
         int padColor = macro?.Color ?? 2;
         macro = gesture.SelectedIndex == 1 ? macro?.DoublePress : gesture.SelectedIndex == 2 ? macro?.Hold : macro;
-        label.Text = macro?.Label ?? "";
-        action.Text = macro?.Action ?? "";
-        arguments.Text = macro?.Arguments ?? "";
-        workingDirectory.Text = macro?.WorkingDirectory ?? "";
-        category.SelectedIndex = Array.FindIndex(categories, c => c.Kind == (macro?.EffectiveKind ?? MacroKind.Shortcut));
-        UpdateActionEditor();
+        draftActions.Clear();
+        draftActions.Add((macro ?? new Macro("", "", 0, MacroKind.Shortcut)) with {
+            DoublePress = null, Hold = null, AdditionalActions = null });
+        if (macro?.AdditionalActions != null) draftActions.AddRange(macro.AdditionalActions);
+        RefreshActionSteps(0);
         color.SelectedIndex = padColor;
         Text = $"Launchpad Mini · Pad {id}";
         selection.Text = $"Selected: {PadName(id)}";
@@ -664,6 +725,11 @@ class Board : Form
                 if (binding == null) continue;
                 if (!Enum.IsDefined(binding.Kind) || binding.Action == null || binding.Color < 0 || binding.Color > 3)
                     throw new Exception("Invalid macro gesture mapping.");
+                if (binding.AdditionalActions != null)
+                    foreach (var step in binding.AdditionalActions)
+                        if (step == null || step.Action == null || !Enum.IsDefined(step.Kind) ||
+                            step.AdditionalActions != null || step.DoublePress != null || step.Hold != null)
+                            throw new Exception("Invalid additional action.");
                 if (binding != macro && (binding.DoublePress != null || binding.Hold != null))
                     throw new Exception("Nested gesture mappings are not supported.");
             }
@@ -767,7 +833,10 @@ class Board : Form
             button.AccessibleName = $"{name}: {macro?.Label ?? "Unassigned"}";
             string kind = macro == null ? "Unassigned" : categories.First(c => c.Kind == macro.EffectiveKind).Name;
             button.AccessibleDescription = $"{kind}: {macro?.Action}";
-            string bindings = $"Single: {macro?.Label} {macro?.Action}\nDouble: {macro?.DoublePress?.Label} {macro?.DoublePress?.Action}\nHold: {macro?.Hold?.Label} {macro?.Hold?.Action}";
+            string Describe(Macro binding) => binding == null ? "" : string.Join(" ? ",
+                new[] { binding }.Concat(binding.AdditionalActions ?? Array.Empty<Macro>())
+                    .Select(step => $"{step.Label} {step.Action}".Trim()));
+            string bindings = $"Single: {Describe(macro)}\nDouble: {Describe(macro?.DoublePress)}\nHold: {Describe(macro?.Hold)}";
             button.AccessibleDescription = bindings;
             tips.SetToolTip(button, $"{name} · {kind}\n{bindings}");
         }
@@ -950,7 +1019,7 @@ class Board : Form
             Guard(() => StartLighting(id));
         }
         if (!armed.Checked || paint.Checked || !macros.TryGetValue(id, out var macro)) return;
-        gestures.Input(id, down, now, !string.IsNullOrEmpty(macro.DoublePress?.Action),
-            !string.IsNullOrEmpty(macro.Hold?.Action));
+        gestures.Input(id, down, now, macro.DoublePress?.HasAction == true,
+            macro.Hold?.HasAction == true);
     }
 }
