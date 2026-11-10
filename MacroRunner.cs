@@ -7,9 +7,6 @@ using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using System.Runtime.CompilerServices;
-
-[assembly: InternalsVisibleTo("Checks")]
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
 enum MacroKind { Legacy, Shortcut, Website, Application, PowerShell, Command, File, Text }

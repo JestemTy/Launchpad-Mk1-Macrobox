@@ -17,7 +17,7 @@ class Board : Form
     Dictionary<string, Dictionary<int, Macro>> profiles = new();
     readonly string profilesFile;
     readonly string preferencesFile;
-    readonly IStartupRegistration startupRegistration;
+    readonly WindowsStartupRegistration startupRegistration = new();
     readonly CheckBox closeToTray = new() { Text = "Close to system tray", AutoSize = true };
     readonly CheckBox startWithWindows = new() { Text = "Start with Windows", AutoSize = true };
     readonly NotifyIcon tray = new() { Text = "Launchpad Mini Macro Board", Icon = SystemIcons.Application };
@@ -92,13 +92,12 @@ class Board : Form
         Application.Run(new Board());
     }
 
-    public Board(string storageDirectory = null, IStartupRegistration startupRegistration = null)
+    public Board()
     {
-        string directory = storageDirectory ?? AppContext.BaseDirectory;
+        string directory = AppContext.BaseDirectory;
         file = Path.Combine(directory, "macros.json");
         profilesFile = Path.Combine(directory, "profiles.json");
         preferencesFile = Path.Combine(directory, "settings.json");
-        this.startupRegistration = startupRegistration ?? new WindowsStartupRegistration();
         Text = "Launchpad Mini Macro Board";
         AutoScaleMode = AutoScaleMode.Dpi;
         Font = new Font("Segoe UI", 10);
@@ -827,12 +826,10 @@ class Board : Form
         foreach (var (id, button) in pads)
         {
             macros.TryGetValue(id, out var macro);
-            int c = macro?.Color ?? 0;
             string name = PadName(id);
             button.Text = string.IsNullOrEmpty(macro?.Label) ? name : macro.Label;
             button.AccessibleName = $"{name}: {macro?.Label ?? "Unassigned"}";
             string kind = macro == null ? "Unassigned" : categories.First(c => c.Kind == macro.EffectiveKind).Name;
-            button.AccessibleDescription = $"{kind}: {macro?.Action}";
             string Describe(Macro binding) => binding == null ? "" : string.Join(" ? ",
                 new[] { binding }.Concat(binding.AdditionalActions ?? Array.Empty<Macro>())
                     .Select(step => $"{step.Label} {step.Action}".Trim()));
@@ -847,7 +844,7 @@ class Board : Form
     {
         if (!pads.ContainsKey(id)) return;
         ResetIdle();
-        if (closing || paint.Checked || !pads.ContainsKey(id) || preferences.PressEffect == PressEffect.Off) return;
+        if (closing || paint.Checked || preferences.PressEffect == PressEffect.Off) return;
         lightOrigin = id;
         lightFrame = 0;
         lightTimer.Interval = preferences.EffectInterval;

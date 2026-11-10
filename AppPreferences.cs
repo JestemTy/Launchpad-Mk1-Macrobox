@@ -19,13 +19,7 @@ record AppPreferences(bool CloseToTray = false, PressEffect PressEffect = PressE
     }
 }
 
-interface IStartupRegistration
-{
-    bool IsEnabled { get; }
-    void SetEnabled(bool enabled);
-}
-
-sealed class WindowsStartupRegistration : IStartupRegistration
+sealed class WindowsStartupRegistration
 {
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     const string ValueName = "LaunchpadMiniMacroBoard";
